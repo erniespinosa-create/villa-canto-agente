@@ -966,6 +966,17 @@ app.post("/webhook", async (req, res) => {
   }
   if (!phoneNumber || !message) return res.status(400).json({ error: "phoneNumber y message requeridos" });
 
+  // AGENTE DE EMILIO: si Emilio contesta 1/2/3 (o "basura:"/"importante:") a un borrador de su agente de correo,
+  // el mensaje se reenvia a ese agente y Vero no contesta. Solo aplica al contacto de Emilio (SUPERVISOR_TEL).
+  if (process.env.AGENTE_EMILIO_URL && process.env.AGENTE_CLAVE && /^\s*([123]\b|(basura|importante)\s*:)/i.test(String(message))) {
+    try {
+      const idEmilio = await supDestinoManychat(String(process.env.SUPERVISOR_TEL || "").replace(/\D/g, "").slice(-10));
+      if (idEmilio && String(phoneNumber) === String(idEmilio)) {
+        fetch(process.env.AGENTE_EMILIO_URL + "/entrada", { method: "POST", headers: { "Content-Type": "application/json", "x-clave": process.env.AGENTE_CLAVE }, body: JSON.stringify({ mensaje: String(message) }) }).catch(e => console.error("Agente Emilio:", e.message));
+        return res.json({ response: "", omitir: "si", avisoPago: "no", enviarFotos: "no", fotosPinatas: "no", avisoHumano: "no" });
+      }
+    } catch (e) { console.error("Agente Emilio (reenvio):", e.message); }
+  }
   // ACTIVAR AVISOS: le da a esa persona su codigo para recibir los avisos por WhatsApp (se pega en AVISO_ADMINS)
   if (/^\W*activar\s+avisos\W*$/i.test(String(message))) {
     const ya = ADMINS_AVISO.includes(String(phoneNumber));
