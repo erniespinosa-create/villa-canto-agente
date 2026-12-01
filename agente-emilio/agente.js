@@ -1,6 +1,6 @@
 // Agente personal de Emilio.
 // - Revisa el Gmail de Emilio, clasifica, resume y redacta borradores de respuesta.
-// - Reporta el CRM de Villa de Canto y el de Kane.
+// - Reporta la agenda de Emilio y el CRM de Kane (el de Villa de Canto queda desactivado en la prueba).
 // - Avisa por WhatsApp SOLO a Emilio (via Vero/ManyChat, ruta /reporte-enviar sin destino alterno).
 // - NUNCA envia un correo sin que Emilio lo apruebe por WhatsApp (1 enviar, 2 ajustar, 3 descartar).
 const express = require("express");
@@ -24,6 +24,7 @@ function guardar() {
 }
 
 // ---------- WhatsApp: solo a Emilio ----------
+// Por ahora el canal prestado es el de Vero (ManyChat). Al migrar a otro numero solo cambia esta funcion y sus variables.
 // Se usa la ruta de Vero SIN el parametro "tel": siempre va a SUPERVISOR_TEL (Emilio).
 async function avisar(texto) {
   const partes = [];
@@ -60,6 +61,22 @@ function cuerpo(payload) {
   for (const p of payload.parts || []) { const t = cuerpo(p); if (t) return t; }
   if (payload.mimeType === "text/html" && payload.body && payload.body.data) return dec(payload.body.data).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   return "";
+}
+
+// Agenda del dia: SOLO el calendario principal de la cuenta de Emilio (nada del calendario de Villa de Canto)
+async function agendaHoy() {
+  const auth = new google.auth.OAuth2(process.env.GMAIL_CLIENT_ID, process.env.GMAIL_CLIENT_SECRET);
+  auth.setCredentials({ refresh_token: process.env.GMAIL_REFRESH_TOKEN });
+  const cal = google.calendar({ version: "v3", auth });
+  const hoy = new Date().toLocaleDateString("en-CA", { timeZone: TZ });
+  const r = await cal.events.list({ calendarId: "primary", timeMin: new Date(hoy + "T00:00:00-06:00").toISOString(), timeMax: new Date(hoy + "T23:59:59-06:00").toISOString(), singleEvents: true, orderBy: "startTime", maxResults: 15 });
+  const ev = r.data.items || [];
+  if (!ev.length) return "📅 Hoy no tienes juntas en tu calendario.";
+  return "📅 Tu día:\n" + ev.map(e => {
+    const h = e.start.dateTime ? new Date(e.start.dateTime).toLocaleTimeString("es-MX", { timeZone: TZ, hour: "2-digit", minute: "2-digit" }) : "Todo el día";
+    const quien = (e.attendees || []).filter(a => !a.self).map(a => a.displayName || a.email).slice(0, 2).join(", ");
+    return `• ${h} ${e.summary || "(sin título)"}${e.location ? " · " + e.location : ""}${quien ? " · con " + quien : ""}`.slice(0, 160);
+  }).join("\n");
 }
 
 // ---------- Claude ----------
@@ -189,7 +206,9 @@ async function resumenDiario() {
   const partes = [];
   partes.push(`☀️ Buenos días, Emilio\n📬 Correo (últimas 48 h): ${b.nuevos.length} nuevos · ${b.importantes.length} importantes · ${b.basura.length} basura sugerida · ${b.otros.length} baja prioridad.${MODO_PRUEBA ? "\n🧪 Modo prueba: no borro ni envío nada." : ""}`);
   if (b.basura.length) partes.push("🗑️ Sugiero eliminar (no he borrado nada):\n" + b.basura.slice(0, 8).map(n => `• ${n.de.replace(/<.*>/, "").trim()}: ${n.asunto}`.slice(0, 110)).join("\n") + "\nSi alguno sí importa: \"importante: remitente\".");
-  partes.push(await reporteCRM("Villa de Canto", "CRM_VILLA_KEY", "Es una casa de renta vacacional en Amazcala; interesan leads nuevos sin seguimiento, reservas próximas, cobros del 50% pendientes y disponibilidad."));
+  try { partes.push(await agendaHoy()); } catch (e) { partes.push("⚠️ Agenda: no pude leer tu calendario (" + e.message + ")."); }
+  // Villa de Canto queda FUERA de la prueba: solo se reporta si algun dia se define CRM_VILLA_KEY a proposito
+  if (process.env.CRM_VILLA_KEY) partes.push(await reporteCRM("Villa de Canto", "CRM_VILLA_KEY", "Es una casa de renta vacacional en Amazcala; interesan leads nuevos sin seguimiento, reservas próximas, cobros del 50% pendientes y disponibilidad."));
   partes.push(await reporteCRM("Kane", "CRM_KANE_KEY", "Es una agencia de comunicación interna; interesan proyectos con retraso, cotizaciones sin respuesta, iguala y cobranza."));
   await avisar(partes.join("\n\n"));
   for (const p of b.avisos.slice(0, 5)) await avisar(textoAviso(p));
